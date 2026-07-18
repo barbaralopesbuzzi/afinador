@@ -167,7 +167,7 @@ with aba1:
 # ==================================================
 with aba2:
     st.subheader("🎹 Treino com Nota de Referência")
-    st.write("Clique numa tecla, ouça a referência e **sustente por 5 segundos** cantando afinado.")
+    st.write("Selecione uma nota, ouça a referência e **sustente por 5 segundos** cantando afinado.")
 
     NOMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
@@ -191,11 +191,20 @@ with aba2:
     # ---------- ESTADO ----------
     if "idx_nota" not in st.session_state:
         st.session_state.idx_nota = sequencia_notas.index("C3")
+    # controla se o XP desta nota já foi contabilizado
+    if "xp_contabilizado" not in st.session_state:
+        st.session_state.xp_contabilizado = False
 
     st.session_state.idx_nota = max(0, min(st.session_state.idx_nota,
                                            len(sequencia_notas) - 1))
     nota_alvo = sequencia_notas[st.session_state.idx_nota]
     freq_alvo = NOTAS_FREQ[nota_alvo]
+
+    def avancar_nota():
+        """Vai para a próxima nota e reseta o controle de XP."""
+        if st.session_state.idx_nota < len(sequencia_notas) - 1:
+            st.session_state.idx_nota += 1
+        st.session_state.xp_contabilizado = False
 
     # ---------- SOM DE PIANO (5s, sustentado) ----------
     import io
@@ -219,28 +228,38 @@ with aba2:
         wavfile.write(buf, sr, (onda * 32767).astype(np.int16))
         return buf.getvalue()
 
-    # ---------- TECLADO CLICÁVEL ----------
-    st.markdown("#### 🎹 Clique na tecla — C3 a C6 (a nota verde é a selecionada)")
+    # ---------- SELETOR DE NOTA (mobile-friendly) ----------
+    st.markdown("#### 🎵 Escolha a nota")
 
-    brancas = [n for n in sequencia_notas if "#" not in n]
-    pretas = [n for n in sequencia_notas if "#" in n]
-
-    cols_b = st.columns(len(brancas))
-    for i, nota in enumerate(brancas):
-        rotulo = f"🟩 {nota}" if nota == nota_alvo else nota
-        if cols_b[i].button(rotulo, key=f"tecla_{nota}"):
-            st.session_state.idx_nota = sequencia_notas.index(nota)
+    col_prev, col_meio, col_next = st.columns([1, 2, 1])
+    with col_prev:
+        if st.button("◀ Descer", use_container_width=True,
+                     disabled=st.session_state.idx_nota == 0):
+            st.session_state.idx_nota -= 1
+            st.session_state.xp_contabilizado = False
+            st.rerun()
+    with col_meio:
+        st.markdown(
+            f"<h2 style='text-align:center;margin:0;color:#2e7d32'>{nota_alvo}</h2>"
+            f"<p style='text-align:center;margin:0;color:gray'>{freq_alvo:.1f} Hz</p>",
+            unsafe_allow_html=True,
+        )
+    with col_next:
+        if st.button("Subir ▶", use_container_width=True,
+                     disabled=st.session_state.idx_nota == len(sequencia_notas) - 1):
+            st.session_state.idx_nota += 1
+            st.session_state.xp_contabilizado = False
             st.rerun()
 
-    st.caption("Sustenidos (#):")
-    cols_p = st.columns(len(pretas))
-    for i, nota in enumerate(pretas):
-        rotulo = f"🟩 {nota}" if nota == nota_alvo else nota
-        if cols_p[i].button(rotulo, key=f"tecla_{nota}"):
-            st.session_state.idx_nota = sequencia_notas.index(nota)
-            st.rerun()
+    # Dropdown alternativo (bom para pular direto pra uma nota específica)
+    nova_nota = st.selectbox("Ou pule direto para uma nota:", sequencia_notas,
+                             index=st.session_state.idx_nota)
+    if nova_nota != nota_alvo:
+        st.session_state.idx_nota = sequencia_notas.index(nova_nota)
+        st.session_state.xp_contabilizado = False
+        st.rerun()
 
-    st.markdown(f"🔊 **Ouça a nota {nota_alvo}** ({freq_alvo:.1f} Hz):")
+    st.markdown(f"🔊 **Ouça a nota {nota_alvo}:**")
     st.audio(gerar_tom_piano(freq_alvo), format="audio/wav")
 
     st.divider()
@@ -267,7 +286,6 @@ with aba2:
         limite_inf = freq_alvo * (1 - margem_percent)
 
         # ---------- FILTRO: descarta erros de detecção (oitava/ruído) ----------
-        # só considera frames "cantados de verdade": dentro de ±1 oitava do alvo
         faixa_valida = (f0 > freq_alvo * 0.5) & (f0 < freq_alvo * 2.0)
         f0_cantadas = f0[faixa_valida]
 
@@ -284,7 +302,7 @@ with aba2:
 
         freq_media = float(np.median(f0_cantadas)) if n_validos > 0 else 0
         nota_cantada = freq_para_nome(freq_media)
-        cents_medio = np.median(desvios) if desvios else 0     # mediana = robusta
+        cents_medio = np.median(desvios) if desvios else 0
         estabilidade = np.std(desvios) if desvios else 0
 
         st.markdown("### 🎤 O que você cantou")
@@ -325,27 +343,57 @@ with aba2:
                           yaxis_range=[freq_alvo * 0.6, freq_alvo * 1.6])
         st.plotly_chart(fig, use_container_width=True)
 
-        # ---------- VALIDAÇÃO (5s) ----------
+        # ==================================================
+        # VALIDAÇÃO AUTOMÁTICA (5s) — sem trapaça
+        # ==================================================
         if tempo_afinado >= 5:
-            st.success(f"🏆 PARABÉNS! Você sustentou {nota_alvo} por {tempo_afinado:.1f}s afinado!")
-            colv1, colv2 = st.columns(2)
-            with colv1:
-                if st.button("✅ Validar treino (+30 XP)", key="xp_aba2"):
-                    st.session_state.progresso = registrar_treino(
-                        st.session_state.progresso, 30)
-                    st.balloons()
+            # XP contabilizado AUTOMATICAMENTE e só UMA vez por nota
+            if not st.session_state.xp_contabilizado:
+                st.session_state.progresso = registrar_treino(
+                    st.session_state.progresso, 30)
+                st.session_state.xp_contabilizado = True
+                st.balloons()
+
+            st.success(
+                f"🏆 Parabéns! Você sustentou **{nota_alvo}** por {tempo_afinado:.1f}s "
+                f"e ganhou **+30 XP**! Pronto para a próxima?"
+            )
+
+            if st.session_state.idx_nota < len(sequencia_notas) - 1:
+                if st.button("✅ Pronto! Ir para a próxima nota",
+                             use_container_width=True, key="pronto_prox"):
+                    avancar_nota()
                     st.rerun()
-            with colv2:
-                if st.session_state.idx_nota < len(sequencia_notas) - 1:
-                    if st.button("⏭️ Próxima nota (subir)", key="prox_nota"):
-                        st.session_state.idx_nota += 1
-                        st.rerun()
-                else:
-                    st.info("🎉 Você chegou ao topo (C6)!")
+            else:
+                st.info("🎉 Você chegou ao topo (C6)! Parabéns pela jornada completa!")
+
         elif tempo_afinado >= 3:
-            st.warning(f"😊 Quase lá! {tempo_afinado:.1f}s afinado. "
-                       f"Faltam {5-tempo_afinado:.1f}s.")
+            faltou = 5 - tempo_afinado
+            st.warning(
+                f"😊 Quase lá! Você segurou por {tempo_afinado:.1f}s — "
+                f"faltaram só **{faltou:.1f}s** para completar a nota {nota_alvo}."
+            )
+            colr1, colr2 = st.columns(2)
+            with colr1:
+                if st.button("🔁 Tentar novamente", use_container_width=True,
+                             key="retry_1"):
+                    st.rerun()
+            with colr2:
+                if st.button("✖ Sair / trocar nota", use_container_width=True,
+                             key="sair_1"):
+                    st.rerun()
+
         else:
-            st.error(f"🎧 Você ficou afinado só {tempo_afinado:.1f}s. Tente de novo!")
-
-
+            st.error(
+                f"🎧 Ops! Você ficou afinado apenas {tempo_afinado:.1f}s. "
+                f"Respire fundo e tente sustentar a nota {nota_alvo} com mais firmeza!"
+            )
+            colr3, colr4 = st.columns(2)
+            with colr3:
+                if st.button("🔁 Tentar novamente", use_container_width=True,
+                             key="retry_2"):
+                    st.rerun()
+            with colr4:
+                if st.button("✖ Sair / trocar nota", use_container_width=True,
+                             key="sair_2"):
+                    st.rerun()
